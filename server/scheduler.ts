@@ -52,6 +52,22 @@ import {
 import { recordAuditLog, validateExternalHttpUrl } from './security.ts';
 
 const VALID_TONES = new Set(['editorial', 'executive', 'breaking', 'analytical']);
+const NO_ELIGIBLE_ARTICLE_REASON =
+  'No remaining eligible non-duplicate News+ articles available for this slot.';
+
+export function isRetryableNoCandidateSlot(slot: {
+  status: string;
+  account_id: string | null;
+  article_id: string | null;
+  reason: string;
+}): boolean {
+  return (
+    slot.status === 'skipped' &&
+    slot.account_id === null &&
+    slot.article_id === null &&
+    slot.reason === NO_ELIGIBLE_ARTICLE_REASON
+  );
+}
 
 export function normalizeScheduleTimes(rawTimes: unknown): string[] {
   if (!Array.isArray(rawTimes)) {
@@ -829,16 +845,31 @@ async function planForSingleDate(params: {
   const existingSlots = await db.query<{
     slot_index: number;
     article_id: string | null;
+    account_id: string | null;
     status: string;
+    reason: string;
+    slot_time: string;
   }>(
-    `SELECT slot_index, article_id, status
+    `SELECT slot_index, article_id, account_id, status, reason, slot_time
      FROM auto_publish_slots
      WHERE schedule_date = ?`,
     [targetDate],
   );
 
+  // Empty "no eligible article" skips are provisional, not permanent.
+  // Keep one record for dashboard history, but let later worker ticks retry it
+  // when a fresh News+ article becomes available.
+  const retryableEmptySlots = new Map<number, (typeof existingSlots)[number]>();
+  for (const slot of existingSlots) {
+    if (isRetryableNoCandidateSlot(slot)) {
+      retryableEmptySlots.set(Number(slot.slot_index), slot);
+    }
+  }
+
   const occupiedSlotIndexes = new Set<number>(
-    existingSlots.filter((s) => s.status !== 'cancelled').map((s) => Number(s.slot_index)),
+    existingSlots
+      .filter((s) => s.status !== 'cancelled' && !isRetryableNoCandidateSlot(s))
+      .map((s) => Number(s.slot_index)),
   );
   const usedArticlesForDate = new Set<string>(
     existingSlots
@@ -1013,27 +1044,47 @@ async function planForSingleDate(params: {
     }
 
     if (!chosenArticle) {
-      await db.run(
-        `INSERT INTO auto_publish_slots (
-           id, schedule_date, slot_index, slot_time, scheduled_at,
-           article_id, article_title, post_id, account_id, platform,
-           status, reason, created_at, updated_at
-         ) VALUES (?, ?, ?, ?, ?, NULL, '', NULL, NULL, ?, 'skipped', ?, ?, ?)`,
-        [
-          crypto.randomUUID(),
-          targetDate,
-          slotIndex,
-          slotTime,
-          scheduledAt,
-          isValidSocialPlatform(accounts[0].platform) ? accounts[0].platform : 'linkedin',
-          'No remaining eligible non-duplicate News+ articles available for this slot.',
-          nowIso,
-          nowIso,
-        ],
-      );
+      const priorEmptySlot = retryableEmptySlots.get(slotIndex);
+      if (priorEmptySlot) {
+        await db.run(
+          `UPDATE auto_publish_slots SET updated_at = ?, reason = ?
+           WHERE id = ? AND status = 'skipped'`,
+          [nowIso, NO_ELIGIBLE_ARTICLE_REASON, priorEmptySlot.id],
+        );
+      } else {
+        await db.run(
+          `INSERT INTO auto_publish_slots (
+             id, schedule_date, slot_index, slot_time, scheduled_at,
+             article_id, article_title, post_id, account_id, platform,
+             status, reason, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, NULL, '', NULL, NULL, ?, 'skipped', ?, ?, ?)`,
+          [
+            crypto.randomUUID(),
+            targetDate,
+            slotIndex,
+            slotTime,
+            scheduledAt,
+            isValidSocialPlatform(accounts[0].platform) ? accounts[0].platform : 'linkedin',
+            NO_ELIGIBLE_ARTICLE_REASON,
+            nowIso,
+            nowIso,
+          ],
+        );
+      }
       skippedSlots += 1;
-      occupiedSlotIndexes.add(slotIndex);
       continue;
+    }
+
+    // A provisional empty-slot marker is no longer needed once a valid
+    // candidate is found. Cancel it before inserting account-specific slots.
+    const priorEmptySlot = retryableEmptySlots.get(slotIndex);
+    if (priorEmptySlot) {
+      await db.run(
+        `UPDATE auto_publish_slots
+         SET status = 'cancelled', reason = ?, updated_at = ?
+         WHERE id = ? AND status = 'skipped'`,
+        ['Reopened after an eligible News+ article became available.', nowIso, priorEmptySlot.id],
+      );
     }
 
     usedArticlesForDate.add(chosenArticle.id);
