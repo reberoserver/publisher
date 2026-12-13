@@ -397,7 +397,7 @@ test('24/7 20-minute planner, automatic approval, Rwanda 30% quota prioritizatio
     for (const c of candidates) {
       await db.run(
         `INSERT INTO news_articles (id, external_id, title, article_url, original_url, summary, image_url, category, region, publisher_name, published_at, fetched_at, status, editorial_category, is_rwanda, rwanda_confidence)
-         VALUES (?, ?, ?, ?, ?, ?, 'https://newsplus.ink/img/missing-auto-thumb.jpg', ?, ?, 'News+', ?, ?, 'new', ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, 'https://newsplus.ink/img/featured-auto-thumb.jpg', ?, ?, 'News+', ?, ?, 'new', ?, ?, ?)`,
         [
           crypto.randomUUID(),
           c.ext,
@@ -474,7 +474,7 @@ test('24/7 20-minute planner, automatic approval, Rwanda 30% quota prioritizatio
     assert.ok(autoAudit);
     assert.equal(autoAudit.details.includes('auto-24x7-editorial'), true);
 
-    // Worker pacing & LinkedIn auto-thumbnail graceful fallback test:
+    // Worker pacing & LinkedIn branded featured-image upload test:
     // Use real wall-clock reference because executePublishPost timestamps published_at with Date.now()
     const tickNow = new Date();
     const scheduledPostIds = plannedWithPosts
@@ -498,13 +498,25 @@ test('24/7 20-minute planner, automatic approval, Rwanda 30% quota prioritizatio
       scheduledPostIds[2],
     ]);
 
-    // Mock LinkedIn API: thumbnail URL returns 404 (tests graceful fallback), LinkedIn post succeeds!
+    // Mock News+ featured image download and LinkedIn image upload/post APIs.
     let liCalls = 0;
     const prevFetch = globalThis.fetch;
     globalThis.fetch = (async (input, init) => {
       const url = String(input);
-      if (url.includes('missing-auto-thumb.jpg')) {
-        return new Response('Not found', { status: 404 });
+      if (url.includes('featured-auto-thumb.jpg')) {
+        return new Response(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]), {
+          status: 200,
+          headers: { 'Content-Type': 'image/jpeg' },
+        });
+      }
+      if (url === 'https://api.linkedin.com/rest/images?action=initializeUpload') {
+        return new Response(JSON.stringify({ value: {
+          uploadUrl: 'https://upload.linkedin.example/featured-image',
+          image: `urn:li:image:featured-${liCalls + 1}`,
+        }}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === 'https://upload.linkedin.example/featured-image') {
+        return new Response(null, { status: 201 });
       }
       if (url.startsWith('https://api.linkedin.com/rest/posts')) {
         liCalls += 1;
@@ -561,7 +573,7 @@ test('24/7 20-minute planner, automatic approval, Rwanda 30% quota prioritizatio
   }
 });
 
-test('LinkedIn post with auto-fetched thumbnail falls back to link post on image failure, but rejects 401 auth errors', async () => {
+test('LinkedIn blocks text/link-card fallback when featured image fails and still rejects 401 auth errors', async () => {
   const db = await getDb();
   const now = new Date().toISOString();
   const userRow = await db.get<{ id: string }>('SELECT id FROM users LIMIT 1');
@@ -572,7 +584,7 @@ test('LinkedIn post with auto-fetched thumbnail falls back to link post on image
     [accId, encryptSecret('valid-li-token'), new Date(Date.now() + 7200_000).toISOString(), userRow!.id, now, now],
   );
 
-  // Auto-fetched article_image_url with empty media_items_json: image upload 500 -> link post fallback succeeds
+  // Auto-fetched article_image_url with empty media_items_json: missing image must block post creation
   const postFallbackId = crypto.randomUUID();
   await db.run(
     `INSERT INTO posts (id, title, content, hashtags_json, media_urls_json, media_items_json, article_url, article_title, article_summary, article_image_url, account_id, platform, status, approval_required, approved_by, approved_at, idempotency_key, created_by)
@@ -602,8 +614,8 @@ test('LinkedIn post with auto-fetched thumbnail falls back to link post on image
       id: 'system-worker',
       email: 'scheduler@newsplus.ink',
     });
-    assert.equal(res.ok, true);
-    assert.equal(postedBody?.['content'] !== undefined, true);
+    assert.equal(res.ok, false);
+    assert.equal(postedBody, null, 'LinkedIn must not create a text/link-card post when the featured image is unavailable');
   } finally {
     globalThis.fetch = prevFetch;
   }
@@ -611,13 +623,29 @@ test('LinkedIn post with auto-fetched thumbnail falls back to link post on image
   // Simulate 401 unauthorized token expiry -> must mark post failed and NOT silently swallow auth failure
   const postAuthFailId = crypto.randomUUID();
   await db.run(
-    `INSERT INTO posts (id, title, content, hashtags_json, media_urls_json, media_items_json, article_url, account_id, platform, status, approval_required, approved_by, approved_at, idempotency_key, created_by)
-     VALUES (?, 'Auth Expiry Test', 'Coverage update', '[]', '[]', '[]', 'https://newsplus.ink/article/auth-test', ?, 'linkedin', 'approved', 0, 'system', ?, ?, 'system')`,
+    `INSERT INTO posts (id, title, content, hashtags_json, media_urls_json, media_items_json, article_url, article_title, article_summary, article_image_url, account_id, platform, status, approval_required, approved_by, approved_at, idempotency_key, created_by)
+     VALUES (?, 'Auth Expiry Test', 'Coverage update', '[]', '[]', '[]', 'https://newsplus.ink/article/auth-test', 'Auth Expiry Test', 'Summary', 'https://newsplus.ink/img/auth-test.jpg', ?, 'linkedin', 'approved', 0, 'system', ?, ?, 'system')`,
     [postAuthFailId, accId, now, `li-auth-${Date.now()}`],
   );
 
   globalThis.fetch = (async (input, init) => {
-    if (String(input).startsWith('https://api.linkedin.com/rest/posts')) {
+    const url = String(input);
+    if (url.includes('/img/auth-test.jpg')) {
+      return new Response(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]), {
+        status: 200,
+        headers: { 'Content-Type': 'image/jpeg' },
+      });
+    }
+    if (url === 'https://api.linkedin.com/rest/images?action=initializeUpload') {
+      return new Response(JSON.stringify({ value: {
+        uploadUrl: 'https://upload.linkedin.example/auth-test',
+        image: 'urn:li:image:auth-test',
+      }}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url === 'https://upload.linkedin.example/auth-test') {
+      return new Response(null, { status: 201 });
+    }
+    if (url.startsWith('https://api.linkedin.com/rest/posts')) {
       return new Response(JSON.stringify({ message: 'Invalid access token' }), { status: 401 });
     }
     return prevFetch(input as RequestInfo, init);

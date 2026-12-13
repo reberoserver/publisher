@@ -347,14 +347,9 @@ test('auto-scheduler plans 10 hourly Kigali daily slots, enforces media eligibil
     [ytAccId, tok, farExp, adminId, now, now],
   );
 
-  // Seed 12 eligible News+ articles (mix of JPG image, PNG image, and no image)
+  // Seed 12 LinkedIn-eligible News+ articles with original featured photos.
   for (let i = 1; i <= 12; i++) {
-    const imgUrl =
-      i % 3 === 0
-        ? 'https://newsplus.ink/img/non-jpeg.png'
-        : i % 2 === 0
-          ? `https://newsplus.ink/img/story-${i}.jpg`
-          : '';
+    const imgUrl = `https://newsplus.ink/img/story-${i}.jpg`;
     const pubAt = new Date(Date.UTC(2026, 5, 14, 12, 0 - i)).toISOString();
     await db.run(
       `INSERT INTO news_articles (id, external_id, title, article_url, summary, image_url, published_at, fetched_at, status)
@@ -479,6 +474,21 @@ test('auto-scheduler plans 10 hourly Kigali daily slots, enforces media eligibil
   let liShareSeq = 0;
   globalThis.fetch = (async (input, init) => {
     const url = String(input);
+    if (/https:\/\/newsplus\.ink\/img\/story-\d+\.jpg/.test(url)) {
+      return new Response(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]), {
+        status: 200,
+        headers: { 'Content-Type': 'image/jpeg' },
+      });
+    }
+    if (url === 'https://api.linkedin.com/rest/images?action=initializeUpload') {
+      return new Response(JSON.stringify({ value: {
+        uploadUrl: 'https://upload.linkedin.example/scheduler-image',
+        image: 'urn:li:image:scheduler-image',
+      }}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+    }
+    if (url === 'https://upload.linkedin.example/scheduler-image') {
+      return new Response(null, { status: 201 });
+    }
     if (url.startsWith('https://api.linkedin.com/rest/posts')) {
       liShareSeq += 1;
       return new Response(null, {
