@@ -850,26 +850,53 @@ async function planForSingleDate(params: {
     status: string;
     reason: string;
     slot_time: string;
+    post_id: string | null;
   }>(
-    `SELECT id, slot_index, article_id, account_id, status, reason, slot_time
+    `SELECT id, slot_index, article_id, account_id, status, reason, slot_time, post_id
      FROM auto_publish_slots
      WHERE schedule_date = ?`,
     [targetDate],
   );
+
+  // Close obsolete skipped records when an admin changes the daily timetable.
+  // Only rows without a linked post are eligible; scheduled/pending posts are preserved.
+  const staleSkippedSlots = existingSlots.filter(
+    (slot) =>
+      slot.status === 'skipped' &&
+      !slot.post_id &&
+      slot.slot_time !== slotTimes[Number(slot.slot_index)],
+  );
+  const staleSkippedIds = new Set(staleSkippedSlots.map((slot) => slot.id));
+  if (staleSkippedIds.size > 0) {
+    const nowIso = new Date().toISOString();
+    for (const slot of staleSkippedSlots) {
+      await db.run(
+        `UPDATE auto_publish_slots
+         SET status = 'cancelled', reason = ?, updated_at = ?
+         WHERE id = ? AND status = 'skipped' AND post_id IS NULL`,
+        ['Obsolete skipped slot closed after the publishing timetable changed.', nowIso, slot.id],
+      );
+    }
+  }
 
   // Empty "no eligible article" skips are provisional, not permanent.
   // Keep one record for dashboard history, but let later worker ticks retry it
   // when a fresh News+ article becomes available.
   const retryableEmptySlots = new Map<number, (typeof existingSlots)[number]>();
   for (const slot of existingSlots) {
-    if (isRetryableNoCandidateSlot(slot)) {
+    if (!staleSkippedIds.has(slot.id) && isRetryableNoCandidateSlot(slot)) {
       retryableEmptySlots.set(Number(slot.slot_index), slot);
     }
   }
 
   const occupiedSlotIndexes = new Set<number>(
     existingSlots
-      .filter((s) => s.status !== 'cancelled' && !isRetryableNoCandidateSlot(s))
+      .filter(
+        (s) =>
+          s.status !== 'cancelled' &&
+          !staleSkippedIds.has(s.id) &&
+          !isRetryableNoCandidateSlot(s),
+      )
       .map((s) => Number(s.slot_index)),
   );
   const usedArticlesForDate = new Set<string>(
