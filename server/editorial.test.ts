@@ -397,7 +397,7 @@ test('24/7 20-minute planner, automatic approval, Rwanda 30% quota prioritizatio
     for (const c of candidates) {
       await db.run(
         `INSERT INTO news_articles (id, external_id, title, article_url, original_url, summary, image_url, category, region, publisher_name, published_at, fetched_at, status, editorial_category, is_rwanda, rwanda_confidence)
-         VALUES (?, ?, ?, ?, ?, ?, 'https://newsplus.ink/img/missing-auto-thumb.jpg', ?, ?, 'News+', ?, ?, 'new', ?, ?, ?)`,
+         VALUES (?, ?, ?, ?, ?, ?, 'https://newsplus.ink/img/featured-auto-thumb.jpg', ?, ?, 'News+', ?, ?, 'new', ?, ?, ?)`,
         [
           crypto.randomUUID(),
           c.ext,
@@ -474,7 +474,7 @@ test('24/7 20-minute planner, automatic approval, Rwanda 30% quota prioritizatio
     assert.ok(autoAudit);
     assert.equal(autoAudit.details.includes('auto-24x7-editorial'), true);
 
-    // Worker pacing & LinkedIn auto-thumbnail graceful fallback test:
+    // Worker pacing & LinkedIn branded featured-image upload test:
     // Use real wall-clock reference because executePublishPost timestamps published_at with Date.now()
     const tickNow = new Date();
     const scheduledPostIds = plannedWithPosts
@@ -498,13 +498,25 @@ test('24/7 20-minute planner, automatic approval, Rwanda 30% quota prioritizatio
       scheduledPostIds[2],
     ]);
 
-    // Mock LinkedIn API: thumbnail URL returns 404 (tests graceful fallback), LinkedIn post succeeds!
+    // Mock News+ featured image download and LinkedIn image upload/post APIs.
     let liCalls = 0;
     const prevFetch = globalThis.fetch;
     globalThis.fetch = (async (input, init) => {
       const url = String(input);
-      if (url.includes('missing-auto-thumb.jpg')) {
-        return new Response('Not found', { status: 404 });
+      if (url.includes('featured-auto-thumb.jpg')) {
+        return new Response(Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]), {
+          status: 200,
+          headers: { 'Content-Type': 'image/jpeg' },
+        });
+      }
+      if (url === 'https://api.linkedin.com/rest/images?action=initializeUpload') {
+        return new Response(JSON.stringify({ value: {
+          uploadUrl: 'https://upload.linkedin.example/featured-image',
+          image: `urn:li:image:featured-${liCalls + 1}`,
+        }}), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
+      if (url === 'https://upload.linkedin.example/featured-image') {
+        return new Response(null, { status: 201 });
       }
       if (url.startsWith('https://api.linkedin.com/rest/posts')) {
         liCalls += 1;
