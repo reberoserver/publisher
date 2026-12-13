@@ -280,12 +280,48 @@ export function AutoPublishPanel({
     }
   };
 
-  const handleApply20MinPreset = () => {
+  const handleApply20MinPreset = async () => {
     const generated = generateIntervalScheduleTimes(20);
     setPublishIntervalMinutes(20);
     setDailyTarget(generated.length);
     setScheduleTimes(generated);
     setTimezone('Africa/Kigali');
+
+    if (!isAdmin) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await apiFetch('/api/auto-publish/config', {
+        method: 'PUT',
+        body: JSON.stringify({
+          dailyTarget: generated.length,
+          publishIntervalMinutes: 20,
+          timezone: 'Africa/Kigali',
+          scheduleTimes: generated,
+          selectedAccountIds,
+          approvalMode,
+          useAi: false,
+          rwandaMinimumShare,
+          editorialWeights,
+          duplicateCooldownHours,
+          maxCatchupPerRun,
+          catchupMaxAgeMinutes,
+          approvedRssFeeds,
+        }),
+      });
+      await onRefresh();
+      setFeedback({
+        type: 'success',
+        message: 'Saved: 72 publishing slots every 20 minutes, 00:00–23:40 Africa/Kigali. Use Plan 24/7 Queue to prepare the queue.',
+      });
+    } catch (err) {
+      setFeedback({
+        type: 'error',
+        message: err instanceof Error ? err.message : 'Failed to save the 24/7 preset',
+      });
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSaveConfig = async () => {
@@ -733,7 +769,7 @@ export function AutoPublishPanel({
               onClick={handleApply20MinPreset}
               className="px-3 py-1.5 text-xs font-medium text-blue-300 bg-blue-500/10 hover:bg-blue-500/20 border border-blue-500/30 rounded-lg cursor-pointer"
             >
-              Apply 20-Min 24/7 (72 Slots)
+              Apply + Save 20-Min 24/7 (72 Slots)
             </button>
           </div>
 
