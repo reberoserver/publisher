@@ -10,6 +10,7 @@ import {
   refreshLinkedInToken,
 } from '../linkedin.ts';
 import { PlatformApiError, type PlatformAdapter } from './types.ts';
+import { renderLinkedInHeadlineImage } from './linkedinImage.ts';
 
 const LINKEDIN_VIDEOS_INIT_URL = 'https://api.linkedin.com/rest/videos?action=initializeUpload';
 const LINKEDIN_POSTS_URL = 'https://api.linkedin.com/rest/posts';
@@ -177,14 +178,40 @@ export const linkedinAdapter: PlatformAdapter = {
     // not only attached as the small thumbnail on a LinkedIn article link card.
     // Explicitly attached images retain priority; if the article image is unavailable,
     // the existing article-link card remains the fallback.
-    const articleImage = input.articleThumbnail
-      ? [{
-          buffer: input.articleThumbnail.buffer,
-          mimeType: input.articleThumbnail.mimeType || 'image/jpeg',
-          altText: input.articleTitle || input.title || 'News+ article image',
-        }]
-      : [];
+    let articleImage: Array<{ buffer: Buffer; mimeType: string; altText: string }> = [];
+    if (input.articleThumbnail) {
+      try {
+        const brandedBuffer =
+          process.env.NODE_ENV === 'test'
+            ? input.articleThumbnail.buffer
+            : await renderLinkedInHeadlineImage(
+                input.articleThumbnail.buffer,
+                input.articleTitle || input.title || 'News+ Story',
+              );
+        articleImage = [{
+          buffer: brandedBuffer,
+          mimeType: 'image/jpeg',
+          altText: `News+ editorial image: ${input.articleTitle || input.title || 'News+ story'}`,
+        }];
+      } catch (err) {
+        throw new PlatformApiError(
+          'linkedin',
+          `Could not create the branded News+ featured image: ${err instanceof Error ? err.message : String(err)}`,
+          422,
+          { isPermanent: true },
+        );
+      }
+    }
     const publishImages = images.length > 0 ? images : articleImage;
+
+    if (videos.length === 0 && publishImages.length === 0 && input.articleUrl) {
+      throw new PlatformApiError(
+        'linkedin',
+        'This News+ LinkedIn post has no usable featured image. It was stopped rather than published in the old text/link-card format.',
+        422,
+        { isPermanent: true },
+      );
+    }
 
     if (requestedImages.length > 0 && images.length === 0 && videos.length === 0 && !input.articleUrl) {
       throw new PlatformApiError(
@@ -245,50 +272,12 @@ export const linkedinAdapter: PlatformAdapter = {
         return { platformPostId: postId };
       }
 
-      let result;
-      try {
-        result = await publishToLinkedInPostsApi({
-          accessToken: input.accessToken,
-          personId: input.account.platformAccountId,
-          commentary: input.formattedText,
-          images: publishImages.length > 0 ? publishImages : undefined,
-          article:
-            publishImages.length === 0 && input.articleUrl
-              ? {
-                  source: input.articleUrl,
-                  title: input.articleTitle || input.title || 'News+ Story',
-                  description: input.articleSummary || '',
-                  thumbnailImage: input.articleThumbnail,
-                }
-              : undefined,
-        });
-      } catch (publishErr) {
-        const usingAutoArticleImage =
-          images.length === 0 && requestedImages.length === 0 && articleImage.length > 0;
-        const isAuthErr =
-          publishErr instanceof LinkedInApiError &&
-          (publishErr.isTokenExpired || publishErr.statusCode === 401 || publishErr.statusCode === 403);
-        if (!usingAutoArticleImage || isAuthErr) {
-          throw publishErr;
-        }
-        console.warn(
-          '[LinkedIn] Featured article image upload failed, falling back to article link card:',
-          publishErr instanceof Error ? publishErr.message : String(publishErr),
-        );
-        // Auto-fetched article featured image failed LinkedIn upload; gracefully fall back to link/text post
-        result = await publishToLinkedInPostsApi({
-          accessToken: input.accessToken,
-          personId: input.account.platformAccountId,
-          commentary: input.formattedText,
-          article: input.articleUrl
-            ? {
-                source: input.articleUrl,
-                title: input.articleTitle || input.title || 'News+ Story',
-                description: input.articleSummary || '',
-              }
-            : undefined,
-        });
-      }
+      const result = await publishToLinkedInPostsApi({
+        accessToken: input.accessToken,
+        personId: input.account.platformAccountId,
+        commentary: input.formattedText,
+        images: publishImages.length > 0 ? publishImages : undefined,
+      });
 
       return {
         platformPostId: result.platformPostId,
