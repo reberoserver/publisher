@@ -154,12 +154,12 @@ test('LinkedIn preserves PNG MIME type for featured images and prioritizes expli
   }
 });
 
-test('LinkedIn falls back to article card only when featured image upload fails non-auth error', async () => {
+test('LinkedIn does not silently fall back to a text or article-card post when featured image upload fails', async () => {
   const originalFetch = globalThis.fetch;
-  const publishedBodies: Array<Record<string, unknown>> = [];
-  const imageBytes = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  let postRequests = 0;
+  const imageBytes = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
 
-  globalThis.fetch = (async (input, init) => {
+  globalThis.fetch = (async (input) => {
     const url = String(input);
     if (url === 'https://api.linkedin.com/rest/images?action=initializeUpload') {
       return new Response(JSON.stringify({ message: 'Unsupported image format' }), {
@@ -168,36 +168,30 @@ test('LinkedIn falls back to article card only when featured image upload fails 
       });
     }
     if (url === 'https://api.linkedin.com/rest/posts') {
-      publishedBodies.push(JSON.parse(String(init?.body || '{}')) as Record<string, unknown>);
-      return new Response(null, {
-        status: 201,
-        headers: { 'x-restli-id': 'urn:li:share:fallback-1' },
-      });
+      postRequests += 1;
+      return new Response(null, { status: 201 });
     }
     throw new Error(`Unexpected LinkedIn request: ${url}`);
   }) as typeof fetch;
 
   try {
-    const res = await linkedinAdapter.publish({
-      accessToken: 'mock-access-token',
-      account: { id: 'a1', platformAccountId: 'm1', displayName: 'News+', metadata: {} },
-      title: 'Fallback Story',
-      formattedText: 'Fallback commentary',
-      hashtags: [],
-      articleUrl: 'https://newsplus.ink/story/fallback',
-      articleTitle: 'Fallback Story',
-      articleSummary: 'Fallback summary',
-      articleThumbnail: { buffer: imageBytes, mimeType: 'image/jpeg' },
-      media: [],
-      platformConfig: {},
-    });
-    assert.equal(res.platformPostId, 'urn:li:share:fallback-1');
-    const content = publishedBodies[0]?.['content'] as {
-      media?: unknown;
-      article?: { source?: string };
-    };
-    assert.equal(content.media, undefined);
-    assert.equal(content.article?.source, 'https://newsplus.ink/story/fallback');
+    await assert.rejects(
+      linkedinAdapter.publish({
+        accessToken: 'mock-access-token',
+        account: { id: 'a1', platformAccountId: 'm1', displayName: 'News+', metadata: {} },
+        title: 'Branded Story',
+        formattedText: 'Branded commentary',
+        hashtags: [],
+        articleUrl: 'https://newsplus.ink/story/branded',
+        articleTitle: 'Branded Story',
+        articleSummary: 'Branded summary',
+        articleThumbnail: { buffer: imageBytes, mimeType: 'image/jpeg' },
+        media: [],
+        platformConfig: {},
+      }),
+      /Unsupported image format/,
+    );
+    assert.equal(postRequests, 0, 'LinkedIn post creation must not run after image upload failure');
   } finally {
     globalThis.fetch = originalFetch;
   }
