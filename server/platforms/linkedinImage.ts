@@ -9,7 +9,7 @@ const WIDTH = 1200;
 const HEIGHT = 1500;
 
 export function wrapLinkedInHeadline(raw: string, maxChars = 25, maxLines = 3): string {
-  const words = (raw || '').replace(/\\s+/g, ' ').trim().split(' ').filter(Boolean);
+  const words = (raw || '').replace(/\s+/g, ' ').trim().split(' ').filter(Boolean);
   const lines: string[] = [];
   let line = '';
   for (const word of words) {
@@ -22,7 +22,7 @@ export function wrapLinkedInHeadline(raw: string, maxChars = 25, maxLines = 3): 
     }
   }
   if (line) lines.push(line);
-  if (lines.length <= maxLines) return lines.join('\\n');
+  if (lines.length <= maxLines) return lines.join('\n');
 
   const visible = lines.slice(0, maxLines);
   let last = visible[maxLines - 1] || '';
@@ -32,7 +32,7 @@ export function wrapLinkedInHeadline(raw: string, maxChars = 25, maxLines = 3): 
     ? `${remaining.slice(0, maxLastChars - 1).trimEnd()}…`
     : remaining;
   visible[maxLines - 1] = last;
-  return visible.join('\\n');
+  return visible.join('\n');
 }
 
 export async function renderLinkedInHeadlineImage(
