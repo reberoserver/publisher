@@ -470,9 +470,7 @@ export async function getDb(factories?: DbInitFactories): Promise<DbClient> {
           : new PostgresDbClient(pgUrl);
         await client.get('SELECT 1 AS ok');
         if (shouldRunMigrations) {
-          if (shouldRunMigrations) {
-        await runMigrate(client);
-      }
+          await runMigrate(client);
         }
         globalDb.__newsplusDb = client;
         return client;
