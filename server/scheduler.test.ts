@@ -13,6 +13,7 @@ import { executePublishPost } from './publisher.ts';
 import {
   acquireWorkerLock,
   getAutoPublishDashboardStatus,
+  isRetryableNoCandidateSlot,
   planDailyAutoPublish,
   releaseWorkerLock,
 } from './scheduler.ts';
@@ -36,6 +37,36 @@ let baseUrl = '';
 let adminId = '';
 let adminCookie = '';
 let editorCookie = '';
+
+test('provisional no-eligible-article slots remain retryable without treating destination skips as empty slots', () => {
+  assert.equal(
+    isRetryableNoCandidateSlot({
+      status: 'skipped',
+      account_id: null,
+      article_id: null,
+      reason: 'No remaining eligible non-duplicate News+ articles available for this slot.',
+    }),
+    true,
+  );
+  assert.equal(
+    isRetryableNoCandidateSlot({
+      status: 'skipped',
+      account_id: 'account-1',
+      article_id: 'article-1',
+      reason: 'No remaining eligible non-duplicate News+ articles available for this slot.',
+    }),
+    false,
+  );
+  assert.equal(
+    isRetryableNoCandidateSlot({
+      status: 'cancelled',
+      account_id: null,
+      article_id: null,
+      reason: 'No remaining eligible non-duplicate News+ articles available for this slot.',
+    }),
+    false,
+  );
+});
 
 async function httpCall(
   urlPath: string,
