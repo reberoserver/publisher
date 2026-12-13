@@ -21,11 +21,13 @@ let tempSqlitePath = '';
 let originalDbUrl: string | undefined;
 let originalSqlitePath: string | undefined;
 let originalBootstrapPath: string | undefined;
+let originalNodeEnv: string | undefined;
 
 beforeEach(async () => {
   originalDbUrl = process.env['DATABASE_URL'];
   originalSqlitePath = process.env['SQLITE_PATH'];
   originalBootstrapPath = process.env['BOOTSTRAP_CONFIG_PATH'];
+  originalNodeEnv = process.env['NODE_ENV'];
 
   tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'newsplus-db-failclosed-'));
   tempSqlitePath = path.join(tempDir, 'sqlite-check.db');
@@ -48,6 +50,8 @@ afterEach(async () => {
   else delete process.env['SQLITE_PATH'];
   if (originalBootstrapPath !== undefined) process.env['BOOTSTRAP_CONFIG_PATH'] = originalBootstrapPath;
   else delete process.env['BOOTSTRAP_CONFIG_PATH'];
+  if (originalNodeEnv !== undefined) process.env['NODE_ENV'] = originalNodeEnv;
+  else delete process.env['NODE_ENV'];
 
   if (tempDir && fs.existsSync(tempDir)) {
     fs.rmSync(tempDir, { recursive: true, force: true });
@@ -131,7 +135,7 @@ function createControlledPostgresMock(options: {
 }
 
 test('no DATABASE_URL (and whitespace-only DATABASE_URL) initializes SQLite normally', async () => {
-  const db1 = await getDb();
+  const db1 = await getDb({ runMigrationsOnInit: true });
   assert.equal(db1.dialect, 'sqlite');
   assert.equal(getActiveSqlitePath(), path.resolve(tempSqlitePath));
   assert.equal(fs.existsSync(tempSqlitePath), true);
@@ -158,6 +162,7 @@ test('valid PostgreSQL configuration selects PostgreSQL and never opens SQLite',
 
   const db = await getDb({
     createPostgresClient: () => mockPg,
+    runMigrationsOnInit: true,
     openSqliteClient: async () => {
       sqliteOpenCalls += 1;
       throw new Error('SQLite should never be opened when DATABASE_URL is set');
@@ -184,6 +189,39 @@ test('valid PostgreSQL configuration selects PostgreSQL and never opens SQLite',
   ]);
 });
 
+test('production database initialization skips migrations unless explicitly enabled', async () => {
+  process.env['NODE_ENV'] = 'production';
+  process.env['DATABASE_URL'] = 'postgresql://newsplus:ProdGateTest@pg-host:5432/newsplus';
+
+  const skipped = createControlledPostgresMock();
+  let migrationCalls = 0;
+  const db = await getDb({
+    createPostgresClient: () => skipped.client,
+    runMigrationsFn: async () => {
+      migrationCalls += 1;
+    },
+  });
+
+  assert.equal(db.dialect, 'postgres');
+  assert.equal(skipped.state.select1Checked, true);
+  assert.equal(migrationCalls, 0);
+  assert.equal(skipped.state.appliedVersions.length, 0);
+  assert.equal(skipped.state.executedSqls.length, 0);
+  assert.equal(skipped.state.appSettings.size, 0);
+
+  await closeDb();
+
+  const explicitlyEnabled = createControlledPostgresMock();
+  const migratedDb = await getDb({
+    createPostgresClient: () => explicitlyEnabled.client,
+    runMigrationsOnInit: true,
+  });
+
+  assert.equal(migratedDb.dialect, 'postgres');
+  assert.equal(explicitlyEnabled.state.appliedVersions.length, 10);
+  assert.equal(explicitlyEnabled.state.appSettings.size, 6);
+});
+
 test('PostgreSQL connection failure rejects with fatal error, closes pool, redacts secrets, and never falls back to SQLite', async () => {
   const secretUrl = 'postgresql://prod_admin:UltraSecretPgPass!99@10.0.0.25:5432/newsplus_live';
   process.env['DATABASE_URL'] = secretUrl;
@@ -207,6 +245,7 @@ test('PostgreSQL connection failure rejects with fatal error, closes pool, redac
   await assert.rejects(
     () =>
       getDb({
+        runMigrationsOnInit: true,
         createPostgresClient: (conn) => new PostgresDbClient(conn, fakePool),
         openSqliteClient: async () => {
           sqliteOpenCalls += 1;
@@ -242,6 +281,7 @@ test('PostgreSQL migration failure rejects with fatal error, closes pool, and ne
   await assert.rejects(
     () =>
       getDb({
+        runMigrationsOnInit: true,
         createPostgresClient: () => mockPg,
         openSqliteClient: async () => {
           sqliteOpenCalls += 1;
@@ -283,6 +323,7 @@ test('failed PostgreSQL initialization does not retain a cached broken client or
   const succeeding = createControlledPostgresMock();
   const recovered = await getDb({
     createPostgresClient: () => succeeding.client,
+    runMigrationsOnInit: true,
   });
   assert.equal(recovered.dialect, 'postgres');
   assert.equal(succeeding.state.closed, false);
@@ -309,7 +350,7 @@ test('SQLite and PostgreSQL migration sets stay synchronized and sanitizeDbError
   ]);
 
   // Verify idempotent SQLite migrations
-  const db = await getDb();
+  const db = await getDb({ runMigrationsOnInit: true });
   await runMigrations(db);
   const rows = await db.query<{ version: string }>('SELECT version FROM schema_migrations ORDER BY version ASC');
   assert.deepEqual(
