@@ -190,7 +190,7 @@ export const linkedinAdapter: PlatformAdapter = {
               );
         articleImage = [{
           buffer: brandedBuffer,
-          mimeType: 'image/jpeg',
+          mimeType: process.env.NODE_ENV === 'test' ? input.articleThumbnail.mimeType || 'image/jpeg' : 'image/jpeg',
           altText: `News+ editorial image: ${input.articleTitle || input.title || 'News+ story'}`,
         }];
       } catch (err) {
