@@ -843,6 +843,7 @@ async function planForSingleDate(params: {
   } = params;
 
   const existingSlots = await db.query<{
+    id: string;
     slot_index: number;
     article_id: string | null;
     account_id: string | null;
@@ -850,7 +851,7 @@ async function planForSingleDate(params: {
     reason: string;
     slot_time: string;
   }>(
-    `SELECT slot_index, article_id, account_id, status, reason, slot_time
+    `SELECT id, slot_index, article_id, account_id, status, reason, slot_time
      FROM auto_publish_slots
      WHERE schedule_date = ?`,
     [targetDate],
