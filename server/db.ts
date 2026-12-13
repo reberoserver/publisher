@@ -397,6 +397,8 @@ export interface DbInitFactories {
   createPostgresClient?: (connectionString: string) => DbClient | Promise<DbClient>;
   openSqliteClient?: (sqlitePath: string) => Promise<DbClient>;
   runMigrationsFn?: (db: DbClient) => Promise<void>;
+  /** Explicitly opt in to schema migrations during database initialization. Production defaults to disabled. */
+  runMigrationsOnInit?: boolean;
 }
 
 export function sanitizeDbErrorMessage(err: unknown, connectionString?: string): string {
@@ -456,6 +458,8 @@ export async function getDb(factories?: DbInitFactories): Promise<DbClient> {
   const initPromise = (async () => {
     const pgUrl = process.env['DATABASE_URL']?.trim();
     const runMigrate = factories?.runMigrationsFn ?? runMigrations;
+    const shouldRunMigrations =
+      factories?.runMigrationsOnInit ?? process.env['NODE_ENV'] !== 'production';
     let client: DbClient | undefined;
 
     if (pgUrl) {
@@ -465,7 +469,9 @@ export async function getDb(factories?: DbInitFactories): Promise<DbClient> {
           ? await factories.createPostgresClient(pgUrl)
           : new PostgresDbClient(pgUrl);
         await client.get('SELECT 1 AS ok');
-        await runMigrate(client);
+        if (shouldRunMigrations) {
+          await runMigrate(client);
+        }
         globalDb.__newsplusDb = client;
         return client;
       } catch (err) {
@@ -496,7 +502,9 @@ export async function getDb(factories?: DbInitFactories): Promise<DbClient> {
         ? await factories.openSqliteClient(resolvedSqlitePath)
         : await SqliteDbClient.open(resolvedSqlitePath);
       setActiveSqlitePath(resolvedSqlitePath);
-      await runMigrate(client);
+      if (shouldRunMigrations) {
+        await runMigrate(client);
+      }
       globalDb.__newsplusDb = client;
       return client;
     } catch (err) {
